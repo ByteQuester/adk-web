@@ -17,9 +17,10 @@
 
 import {HttpClient} from '@angular/common/http';
 import {Injectable, NgZone, InjectionToken} from '@angular/core';
-import {BehaviorSubject, Observable, of} from 'rxjs';
-import {URLUtil} from '../../../utils/url-util';
-import {AgentRunRequest} from '../models/AgentRunRequest';
+import {BehaviorSubject, Observable, of, from} from 'rxjs';
+import {URLUtil} from '../../../utils/url-util';import {AgentRunRequest} from '../models/AgentRunRequest';
+import { createAdkClient, UsageResponse, QuotaError } from '@your-org/adk-client';
+import { AuthService } from '../auth/auth.service';
 
 export const AGENT_SERVICE = new InjectionToken<AgentService>('AgentService');
 
@@ -31,11 +32,19 @@ export class AgentService {
   private _currentApp = new BehaviorSubject<string>('');
   currentApp = this._currentApp.asObservable();
   private isLoading = new BehaviorSubject<boolean>(false);
+  private client = undefined as ReturnType<typeof createAdkClient> | undefined;
 
   constructor(
     private http: HttpClient,
     private zone: NgZone,
-  ) {}
+    private auth: AuthService,
+  ) {
+    this.client = createAdkClient({
+      baseUrl: this.apiServerDomain,
+      getToken: async () => this.auth.getAccessToken(),
+      requireAuthForListApps: this.auth.requireAuth,
+    });
+  }
 
   getApp(): Observable<string> {
     return this.currentApp;
@@ -50,7 +59,6 @@ export class AgentService {
   }
 
   runSse(req: AgentRunRequest) {
-    const url = this.apiServerDomain + `/run_sse`;
     this.isLoading.next(true);
     return new Observable<string>((observer) => {
       const self = this;
@@ -73,66 +81,50 @@ export class AgentService {
         };
         setTimeout(step, 0);
       };
-      fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'text/event-stream',
-          'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache',
-        },
-        body: JSON.stringify(req),
-      })
-        .then((response) => {
-          const reader = response.body?.getReader();
-          const decoder = new TextDecoder('utf-8');
-          let lastData = '';
-
-          const read = () => {
-            reader?.read()
-                .then(({done, value}) => {
-                  this.isLoading.next(true);
-                  if (done) {
-                    this.isLoading.next(false);
-                    return observer.complete();
-                  }
-                  const chunk = decoder.decode(value, {stream: true});
-                  buffer += chunk;
-                  // Split into lines but keep the last partial line in buffer
-                  const parts = buffer.split(/\r?\n/);
-                  const completeLines = parts.slice(0, -1);
-                  buffer = parts[parts.length - 1] ?? '';
-
-                  for (const line of completeLines) {
-                    if (line.startsWith('data:')) {
-                      const data = line.replace(/^data:\s*/, '');
-                      // Do not JSON.parse here; downstream expects raw JSON string.
-                      queue.push(data);
-                    }
-                  }
-                  if (queue.length) {
-                    drainQueue();
-                  }
-                  read();  // Read the next chunk
-                })
-                .catch((err) => {
-                  self.zone.run(() => observer.error(err));
-                });
+      this.client!.runSse?.(req as any, (line: string) => {
+        // Mirror previous parsing behavior: only emit after 'data:' prefix
+        const effective = line.startsWith('data:') ? line.replace(/^data:\s*/, '') : null;
+        if (effective !== null) {
+          queue.push(effective);
+          if (queue.length) drainQueue();
+        }
+      }).then(() => {
+        this.isLoading.next(false);
+        observer.complete();
+      }).catch((err: unknown) => {
+        if (err instanceof QuotaError) {
+          // Handle quota exceeded - show user-friendly message
+          const quotaError = {
+            type: 'quota_exceeded',
+            message: err.message || 'You have used all your free runs for today. Please upgrade to continue.',
+            status: err.status
           };
-
-          read();
-        })
-        .catch((err) => {
+          self.zone.run(() => observer.error(quotaError));
+        } else {
           self.zone.run(() => observer.error(err));
-        });
+        }
+      });
     });
   }
 
   listApps(): Observable<string[]> {
     if (this.apiServerDomain != undefined) {
-      const url = this.apiServerDomain + `/list-apps?relative_path=./`;
-      return this.http.get<string[]>(url);
+      return from(this.client!.listApps());
     }
     return new Observable<[]>();
+  }
+
+  getUsage(): Observable<UsageResponse> {
+    if (this.apiServerDomain != undefined) {
+      return from(this.client!.getUsage());
+    }
+    return new Observable<UsageResponse>();
+  }
+
+  health(): Observable<Record<string, unknown>> {
+    if (this.apiServerDomain != undefined) {
+      return from(this.client!.health());
+    }
+    return new Observable<Record<string, unknown>>();
   }
 }

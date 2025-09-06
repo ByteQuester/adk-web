@@ -92,9 +92,14 @@ export class ChatStreamService {
         }
         ctx.changeDetectorRef.detectChanges();
       },
-      error: (err) => {
+      error: (err) => { 
         console.error('SSE error:', err);
         this.store.isModelThinking.set(false);
+        
+        // Handle quota exceeded error
+        if (err && err.type === 'quota_exceeded') {
+          ctx.openSnackBar(err.message || 'You have used all your free runs for today. Please upgrade to continue.', 'Upgrade');
+        }
       },
       complete: () => {
         this.store.isModelThinking.set(false);

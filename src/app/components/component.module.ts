@@ -72,6 +72,7 @@ import {TraceTreeComponent} from './trace-tab/trace-tree/trace-tree.component';
 import {ViewImageDialogComponent} from './view-image-dialog/view-image-dialog.component';
 import { FeatureDockComponent } from './feature-dock/feature-dock.component';
 import { SessionsDialogComponent } from './session-tab/sessions-dialog/sessions-dialog.component';
+import { UsageMeterComponent } from './usage-meter/usage-meter.component';
 // Reverted modular components imports
 
 const COMPONENTS = [
@@ -101,6 +102,7 @@ const COMPONENTS = [
   ChatMessageListComponent,
   FeatureDockComponent,
   SessionsDialogComponent,
+  UsageMeterComponent,
 ];
 
 @NgModule({
